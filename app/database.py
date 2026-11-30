@@ -10,6 +10,8 @@ load_dotenv(ROOT_DIR / ".env")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY")
 TABLE_NAME = "Docs"
+THEMES_TABLE = "themes"
+DOC_THEMES_TABLE = "doc_themes"
 
 if not SUPABASE_URL or not SUPABASE_SECRET_KEY:
     raise ValueError("Faltan SUPABASE_URL o SUPABASE_SECRET_KEY en el archivo .env")

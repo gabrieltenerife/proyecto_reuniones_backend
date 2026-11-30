@@ -21,7 +21,8 @@ El frontend primero sube el archivo al bucket `meeting-audios` y guarda su ruta 
 
 - Python 3 instalado.
 - Una clave de API de OpenAI con acceso al modelo de transcripción utilizado por el proyecto.
-- Un proyecto de Supabase con una tabla `Docs` y las columnas `id`, `audio_path`, `texto_bruto`, `texto_resumido` y `transcripcion`.
+- Un proyecto de Supabase con una tabla `Docs` y las columnas `id`, `audio_path`, `texto_bruto`, `texto_resumido`, `transcripcion` y `workspace_id`.
+- Las tablas `themes` (`id`, `workspace_id`, `name`, `description`, `created_at`) y `doc_themes` (`doc_id`, `theme_id`, `evidence`, `created_at`, con clave primaria `doc_id` + `theme_id`).
 - Un bucket privado de Supabase Storage llamado `meeting-audios` (o el nombre configurado en `SUPABASE_STORAGE_BUCKET`).
 - Conexión a Internet al ejecutar la transcripción.
 
@@ -107,6 +108,15 @@ Content-Type: application/json
 
 La respuesta tiene el formato `{"id": 123, "pregunta": "...", "respuesta": "..."}`. Devuelve `404` si la reunión no existe, `409` si aún no hay transcripción y `422` si la pregunta está vacía o supera los 2000 caracteres. Se puede configurar el modelo con `OPENAI_QA_MODEL`; por defecto usa `OPENAI_SUMMARY_MODEL` y, como último recurso, `gpt-6-luna`. Cada consulta envía la transcripción a OpenAI y puede generar coste. Para transcripciones muy largas o muchas preguntas, convendría añadir búsqueda por fragmentos (RAG) en lugar de enviar todo el texto en cada solicitud.
 
+### Temas recurrentes
+
+Al procesar una reunión que tenga `workspace_id`, el backend extrae sus temas, reutiliza los nombres ya existentes en ese workspace y guarda la relación en `doc_themes`. Para obtener los temas que aparecen en al menos dos reuniones:
+
+```http
+GET /workspaces/{workspace_id}/temas-recurrentes
+X-API-Key: una_clave_larga_aleatoria
+```
+
 ## Estructura
 
 ```text
@@ -117,6 +127,7 @@ La respuesta tiene el formato `{"id": 123, "pregunta": "...", "respuesta": "..."
 │   ├── database.py         # Conexión a Supabase
 │   ├── main.py             # Ejecución por línea de comandos
 │   ├── procesador.py       # Descarga, transcripción, resumen y actualización
+│   ├── temas.py            # Extracción y consulta de temas por workspace
 │   ├── transcriptor.py     # Flujo anterior con audio local (legacy)
 │   ├── unificador.py       # Flujo anterior (legacy)
 │   └── resume.py           # Flujo anterior (legacy)

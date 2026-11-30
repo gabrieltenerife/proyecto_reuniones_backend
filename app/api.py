@@ -19,6 +19,7 @@ from app.procesador import (
     MeetingNotFoundError,
     process_meeting,
 )
+from app.temas import list_recurring_themes
 
 
 logger = logging.getLogger(__name__)
@@ -112,3 +113,15 @@ def preguntar_sobre_reunion(
             status_code=500,
             detail="No se pudo responder la pregunta",
         ) from error
+
+
+@app.get("/workspaces/{workspace_id}/temas-recurrentes")
+def temas_recurrentes(
+    workspace_id: str,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+) -> dict[str, object]:
+    _validar_api_key(x_api_key)
+    return {
+        "workspace_id": workspace_id,
+        "temas": list_recurring_themes(workspace_id),
+    }

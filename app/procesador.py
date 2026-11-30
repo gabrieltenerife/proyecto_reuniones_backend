@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from app.database import TABLE_NAME, supabase
+from app.temas import extract_themes, get_workspace_theme_names, save_meeting_themes
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -68,7 +69,7 @@ def process_meeting(meeting_id: int) -> dict[str, Any]:
     """Procesa el audio ya subido y actualiza la fila existente de Docs."""
     record_response = (
         supabase.table(TABLE_NAME)
-        .select("audio_path")
+        .select("audio_path,workspace_id")
         .eq("id", meeting_id)
         .limit(1)
         .execute()
@@ -76,6 +77,7 @@ def process_meeting(meeting_id: int) -> dict[str, Any]:
     if not record_response.data:
         raise MeetingNotFoundError(f"No existe la reunión {meeting_id}")
 
+    workspace_id = record_response.data[0].get("workspace_id")
     audio_path = record_response.data[0].get("audio_path")
     if not audio_path:
         raise AudioNotFoundError("La reunión todavía no tiene audio_path")
@@ -131,6 +133,15 @@ def process_meeting(meeting_id: int) -> dict[str, Any]:
     if not summary:
         raise ValueError("El servicio de resumen devolvió un resultado vacío")
 
+    temas = []
+    if workspace_id:
+        temas = extract_themes(
+            client,
+            SUMMARY_MODEL,
+            raw_transcript,
+            get_workspace_theme_names(workspace_id),
+        )
+
     supabase.table(TABLE_NAME).update(
         {
             "transcripcion": {"segments": segments},
@@ -138,6 +149,9 @@ def process_meeting(meeting_id: int) -> dict[str, Any]:
             "texto_resumido": summary,
         }
     ).eq("id", meeting_id).execute()
+
+    if workspace_id:
+        save_meeting_themes(workspace_id, meeting_id, temas)
 
     return {
         "id": meeting_id,
