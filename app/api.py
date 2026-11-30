@@ -3,9 +3,10 @@
 import hmac
 import logging
 import os
+from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -15,15 +16,28 @@ from app.consultas import (
     answer_meeting_question,
 )
 from app.procesador import (
+    ESTADO_EN_PROCESO,
     AudioNotFoundError,
     MeetingNotFoundError,
-    process_meeting,
+    ProcesoEnCursoError,
+    ejecutar_procesamiento,
+    marcar_procesos_interrumpidos,
+    obtener_estado,
+    reservar_procesamiento,
 )
 from app.temas import list_recurring_themes
 
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="API de reuniones")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    marcar_procesos_interrumpidos()
+    yield
+
+
+app = FastAPI(title="API de reuniones", lifespan=lifespan)
 
 
 class PreguntaRequest(BaseModel):
@@ -63,25 +77,36 @@ def _validar_api_key(x_api_key: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="API key inválida")
 
 
-@app.post("/reuniones/{meeting_id}/procesar")
+@app.post("/reuniones/{meeting_id}/procesar", status_code=202)
 def procesar_reunion(
+    meeting_id: int,
+    background_tasks: BackgroundTasks,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+) -> dict[str, object]:
+    _validar_api_key(x_api_key)
+
+    try:
+        reservar_procesamiento(meeting_id)
+    except MeetingNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (AudioNotFoundError, ProcesoEnCursoError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+    background_tasks.add_task(ejecutar_procesamiento, meeting_id)
+    return {"id": meeting_id, "state": ESTADO_EN_PROCESO}
+
+
+@app.get("/reuniones/{meeting_id}/estado")
+def estado_reunion(
     meeting_id: int,
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, object]:
     _validar_api_key(x_api_key)
 
     try:
-        return process_meeting(meeting_id)
+        return obtener_estado(meeting_id)
     except MeetingNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    except AudioNotFoundError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except Exception as error:
-        logger.exception("Falló el procesamiento de la reunión %s", meeting_id)
-        raise HTTPException(
-            status_code=500,
-            detail="No se pudo procesar la reunión",
-        ) from error
 
 
 @app.post("/reuniones/{meeting_id}/preguntar")

@@ -21,7 +21,7 @@ El frontend primero sube el archivo al bucket `meeting-audios` y guarda su ruta 
 
 - Python 3 instalado.
 - Una clave de API de OpenAI con acceso al modelo de transcripción utilizado por el proyecto.
-- Un proyecto de Supabase con una tabla `Docs` y las columnas `id`, `audio_path`, `texto_bruto`, `texto_resumido`, `transcripcion` y `workspace_id`.
+- Un proyecto de Supabase con una tabla `Docs` y las columnas `id`, `audio_path`, `texto_bruto`, `texto_resumido`, `transcripcion`, `workspace_id`, `state` y `step`.
 - Las tablas `themes` (`id`, `workspace_id`, `name`, `description`, `created_at`) y `doc_themes` (`doc_id`, `theme_id`, `evidence`, `created_at`, con clave primaria `doc_id` + `theme_id`).
 - Un bucket privado de Supabase Storage llamado `meeting-audios` (o el nombre configurado en `SUPABASE_STORAGE_BUCKET`).
 - Conexión a Internet al ejecutar la transcripción.
@@ -73,24 +73,36 @@ Arranca la API desde la raíz del proyecto:
 python -m uvicorn app.api:app --host 0.0.0.0 --port 8000
 ```
 
-Después de subir el audio y guardar `audio_path`, el frontend debe solicitar el procesamiento:
+Después de subir el audio y guardar `audio_path`, el frontend solicita el procesamiento. La API responde `202` de inmediato y procesa la reunión en segundo plano:
 
 ```js
 const apiBase = API_URL.replace(/\/+$/, "");
+const headers = { "X-API-Key": API_KEY, "ngrok-skip-browser-warning": "1" };
+
 const respuesta = await fetch(`${apiBase}/reuniones/${meetingId}/procesar`, {
   method: "POST",
-  headers: {
-    "X-API-Key": API_KEY,
-    "ngrok-skip-browser-warning": "1",
-  },
+  headers,
 });
-
 if (!respuesta.ok) {
   throw new Error(await respuesta.text());
 }
 ```
 
-Al terminar, la misma fila de `Docs` contiene `transcripcion`, `texto_bruto` y `texto_resumido`. Este endpoint procesa audios subidos a Storage; `app/main.py` conserva su flujo local anterior.
+Para saber cuándo termina, consulta el estado:
+
+```http
+GET /reuniones/{meeting_id}/estado
+X-API-Key: una_clave_larga_aleatoria
+```
+
+```json
+{"id": 123, "state": "En proceso", "step": "transcribiendo"}
+```
+
+- `state` puede ser `En proceso`, `completado` o `error`.
+- `step` indica la fase actual: `descargando`, `transcribiendo`, `resumiendo` o `extrayendo_temas`. Si `state` es `error`, indica la fase en la que falló.
+
+Cuando `state` sea `completado`, la misma fila de `Docs` contiene `transcripcion`, `texto_bruto` y `texto_resumido`. Si es `error`, las fases anteriores ya guardadas siguen disponibles. Este endpoint procesa audios subidos a Storage; `app/main.py` conserva su flujo local anterior.
 
 La llamada a la API puede tener coste según tu cuenta y el audio procesado.
 
@@ -137,4 +149,4 @@ X-API-Key: una_clave_larga_aleatoria
 
 ## Estado del proyecto
 
-La API procesa la reunión de forma síncrona; el cliente debe esperar su respuesta antes de asumir que la transcripción y el resumen están listos. No incluyas una clave secreta en código frontend desplegado públicamente; para producción, protege este endpoint mediante autenticación de usuario o un servicio backend de confianza.
+El procesamiento corre en segundo plano dentro del proceso de la API. Si el servidor se reinicia mientras una reunión está `En proceso`, al arrancar se marca como `error` y puede volver a procesarse. Con varios workers o instancias, la marca de arranque debería ejecutarse una sola vez. No incluyas una clave secreta en código frontend desplegado públicamente; para producción, protege este endpoint mediante autenticación de usuario o un servicio backend de confianza.
