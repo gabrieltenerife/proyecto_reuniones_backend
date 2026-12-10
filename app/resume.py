@@ -3,6 +3,7 @@ from openai import OpenAI
 from pathlib import Path
 import os
 import sys
+from config import SUMMARY_MODEL
 from database import TABLE_NAME, supabase
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -30,7 +31,7 @@ if not api_key:
 
 client = OpenAI(api_key=api_key)
 response = client.responses.create(
-    model="gpt-6-luna",
+    model=SUMMARY_MODEL,
     instructions=(
         "Analiza la transcripción de una reunión y responde en español. "
         "Organiza el resultado con estos apartados: Resumen, Temas e ideas clave, "

@@ -7,21 +7,14 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 from openai import OpenAI
 
+from app.config import SUMMARY_MODEL, TRANSCRIPTION_MODEL
 from app.database import TABLE_NAME, supabase
 from app.temas import extract_themes, get_workspace_theme_names, save_meeting_themes
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT_DIR / ".env")
-
 AUDIO_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "meeting-audios")
-TRANSCRIPTION_MODEL = os.getenv(
-    "OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-transcribe-diarize"
-)
-SUMMARY_MODEL = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-6-luna")
 
 ESTADO_EN_PROCESO = "En proceso"
 ESTADO_ERROR = "error"

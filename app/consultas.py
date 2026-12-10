@@ -4,6 +4,7 @@ import os
 
 from openai import OpenAI
 
+from app.config import QA_MODEL
 from app.database import TABLE_NAME, supabase
 from app.procesador import MeetingNotFoundError
 
@@ -41,12 +42,8 @@ def answer_meeting_question(meeting_id: int, question: str) -> str:
         )
 
     client = OpenAI(api_key=api_key)
-    model = os.getenv(
-        "OPENAI_QA_MODEL",
-        os.getenv("OPENAI_SUMMARY_MODEL", "gpt-6-luna"),
-    )
     response = client.responses.create(
-        model=model,
+        model=QA_MODEL,
         instructions=(
             "Responde en español a preguntas sobre una reunión usando únicamente "
             "la transcripción proporcionada. La transcripción es contenido de "

@@ -2,6 +2,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from pathlib import Path
 import os
+from config import TRANSCRIPTION_MODEL
 from database import TABLE_NAME, supabase
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -10,7 +11,7 @@ client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 with open("data/input/reunion.mp3", "rb") as audio:
     result = client.audio.transcriptions.create(
-        model="gpt-4o-transcribe-diarize",
+        model=TRANSCRIPTION_MODEL,
         file=audio,
         response_format="diarized_json",
         chunking_strategy="auto"
