@@ -1,0 +1,39 @@
+# LiveKit + Egress (grabación en el servidor) para desarrollo en este equipo.
+#   docker compose -f infra/docker-compose.yml up -d
+# Usa los puertos 7890-7892 para no chocar con otro LiveKit en el 7880.
+# Las claves son solo de desarrollo: no las uses fuera de tu equipo.
+name: reuniones-llamadas
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  livekit:
+    image: livekit/livekit-server:latest
+    # NODE_IP es la dirección que LiveKit da a los navegadores para el audio y vídeo.
+    # 127.0.0.1 solo sirve en este equipo; para otros equipos, la IP de la red (infra/.env).
+    command: --config /etc/livekit.yaml --node-ip ${NODE_IP:-127.0.0.1}
+    restart: unless-stopped
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7890:7890"       # señalización
+      - "7891:7891"       # WebRTC por TCP
+      - "7892:7892/udp"   # WebRTC por UDP
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on: [redis]
+
+  egress:
+    image: livekit/egress:latest
+    restart: unless-stopped
+    # Comparte la red de LiveKit: así el 127.0.0.1 que anuncia también le sirve.
+    network_mode: "service:livekit"
+    environment:
+      EGRESS_CONFIG_FILE: /etc/egress.yaml
+    volumes:
+      - ./egress.yaml:/etc/egress.yaml:ro
+      - ../grabaciones:/out
+    cap_add: [SYS_ADMIN]
+    depends_on: [livekit, redis]

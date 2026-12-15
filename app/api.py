@@ -14,6 +14,7 @@ from app.consultas import (
     TranscriptNotFoundError,
     answer_meeting_question,
 )
+from app.llamadas import router as llamadas_router
 from app.procesador import (
     AudioNotFoundError,
     MeetingNotFoundError,
@@ -23,6 +24,7 @@ from app.procesador import (
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="API de reuniones")
+app.include_router(llamadas_router)
 
 
 class PreguntaRequest(BaseModel):
@@ -39,6 +41,7 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_methods=["POST", "GET"],
     allow_headers=[
+        "Authorization",
         "X-API-Key",
         "Content-Type",
         "ngrok-skip-browser-warning",

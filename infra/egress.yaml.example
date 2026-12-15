@@ -1,0 +1,13 @@
+api_key: devkey
+api_secret: CAMBIA_ESTE_SECRETO
+ws_url: ws://127.0.0.1:7890
+insecure: true
+redis:
+  address: redis:6379
+# Compone el vídeo sin Chrome: el de dentro del contenedor no conecta con el
+# 127.0.0.1 que anuncia LiveKit, y además así gasta menos.
+enable_template_sdk: true
+# Con 3 s (por defecto) el vídeo falla con "clock problem": no le da tiempo a
+# mezclar las pistas.
+latency:
+  pipeline_latency: 8s

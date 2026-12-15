@@ -1,0 +1,17 @@
+port: 7890
+bind_addresses: ["0.0.0.0"]
+rtc:
+  tcp_port: 7891
+  udp_port: 7892
+# Solo el backend crea salas: un token viejo no puede reabrir una llamada.
+room:
+  auto_create: false
+redis:
+  address: redis:6379
+keys:
+  devkey: CAMBIA_ESTE_SECRETO
+# El backend (uvicorn en el puerto 8000 de este equipo).
+webhook:
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:8000/livekit/webhook

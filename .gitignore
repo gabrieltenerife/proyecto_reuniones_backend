@@ -3,3 +3,14 @@
 /app/__pycache__/
 /data
 /local
+# Archivos que escribe LiveKit Egress
+grabaciones/
+
+# Secretos: nunca subir
+.env
+.env.*
+!.env.example
+
+# Config de LiveKit con secreto real (usar los .example como plantilla)
+infra/livekit.yaml
+infra/egress.yaml

@@ -107,6 +107,23 @@ Content-Type: application/json
 
 La respuesta tiene el formato `{"id": 123, "pregunta": "...", "respuesta": "..."}`. Devuelve `404` si la reunión no existe, `409` si aún no hay transcripción y `422` si la pregunta está vacía o supera los 2000 caracteres. Se puede configurar el modelo con `OPENAI_QA_MODEL`; por defecto usa `OPENAI_SUMMARY_MODEL` y, como último recurso, `gpt-6-luna`. Cada consulta envía la transcripción a OpenAI y puede generar coste. Para transcripciones muy largas o muchas preguntas, convendría añadir búsqueda por fragmentos (RAG) en lugar de enviar todo el texto en cada solicitud.
 
+## Llamadas en vivo y grabación
+
+`app/llamadas.py` implementa las rutas `/llamadas`, `/invitados` y `/livekit/webhook` que usa el frontend (contrato en su `docs/llamadas-api.md`). La grabación la hace LiveKit Egress en el servidor.
+
+```powershell
+docker compose -f infra/docker-compose.yml up -d      # LiveKit (7890-7892), Redis y Egress
+python -m uvicorn app.api:app --host 0.0.0.0 --port 8000   # 0.0.0.0: LiveKit avisa por webhook
+```
+
+Necesita en el `.env` `SUPABASE_SECRET_KEY` y las variables `LIVEKIT_*` de `.env.example`. En el frontend, `VITE_BACKEND_URL=http://127.0.0.1:8000` y sin `VITE_LIVEKIT_URL`.
+
+- Egress escribe en `grabaciones/<id de la reunión>/`. Al terminar la llamada, el backend junta los tramos (pausar y volver a grabar crea uno nuevo), sube el audio a `meeting-audios` y el vídeo a `meeting-videos`, y transcribe con `process_meeting`. Los archivos locales no se borran.
+- Si la subida del vídeo falla (límite de 50 MB de Supabase gratuito), el archivo queda en la carpeta y la reunión se guarda igualmente con el audio.
+- Los puertos 7890-7892 evitan chocar con otro LiveKit en el 7880. Las claves de `infra/` son solo de desarrollo.
+- El vídeo se compone sin Chrome (`enable_template_sdk`): sale una cuadrícula sin nombres.
+- Las llamadas se guardan en `calls`; `participants` y `externals` se llevan en memoria, así que reiniciar el backend en mitad de una llamada los reinicia.
+
 ## Estructura
 
 ```text
