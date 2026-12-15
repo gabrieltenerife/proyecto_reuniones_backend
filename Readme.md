@@ -44,7 +44,7 @@ source .venv/bin/activate
 Instala las dependencias:
 
 ```bash
-python -m pip install openai python-dotenv supabase fastapi uvicorn
+python -m pip install openai python-dotenv supabase fastapi uvicorn livekit-api
 ```
 
 ## Configuración
@@ -59,6 +59,9 @@ python -m pip install openai python-dotenv supabase fastapi uvicorn
     REUNIONES_API_KEY=una_clave_larga_aleatoria
     SUPABASE_STORAGE_BUCKET=meeting-audios
     OPENAI_SUMMARY_MODEL=gpt-6-luna
+    LIVEKIT_URL=wss://livekit.midominio.com
+    LIVEKIT_API_KEY=tu_api_key_de_livekit
+    LIVEKIT_API_SECRET=tu_api_secret_de_livekit
     # Opcional: orígenes web permitidos, separados por comas.
     CORS_ORIGINS=https://tu-frontend.example
     ```
@@ -106,6 +109,25 @@ Cuando `state` sea `completado`, la misma fila de `Docs` contiene `transcripcion
 
 La llamada a la API puede tener coste según tu cuenta y el audio procesado.
 
+### Acceso a llamadas con LiveKit
+
+El endpoint genera localmente un token de LiveKit válido durante 15 minutos. El frontend debe enviar el access token de Supabase Auth; no necesita ni debe recibir `LIVEKIT_API_KEY` o `LIVEKIT_API_SECRET`.
+
+```http
+POST /reuniones/{meeting_id}/livekit-token
+Authorization: Bearer <access_token_de_supabase>
+```
+
+La respuesta contiene los dos valores necesarios para conectar el cliente de LiveKit:
+
+```json
+{"serverUrl": "wss://livekit.midominio.com", "token": "<livekit_jwt>"}
+```
+
+`meeting_id` corresponde a `Docs.id`. El usuario debe ser propietario del documento o miembro de su workspace. Debe existir una fila en `calls` con ese `doc_id`, un `room_name` y una fecha `expires_at` posterior al momento de la solicitud. El nombre visible se obtiene de `profiles.username`, con el correo como alternativa. El token solo permite unirse a esa sala, publicar y suscribirse.
+
+El endpoint devuelve `401` si el access token es inválido, `403` si el usuario no tiene acceso, `404` si la reunión no existe, `409` si la llamada no está configurada o ha caducado y `503` si falta configuración de LiveKit.
+
 ### Preguntar sobre una reunión
 
 Cuando la transcripción esté lista, envía una pregunta como JSON. El endpoint usa `texto_bruto` como contexto y no guarda la pregunta ni la respuesta en nuestra base de datos:
@@ -135,8 +157,10 @@ X-API-Key: una_clave_larga_aleatoria
 .
 ├── app/
 │   ├── api.py              # Endpoints HTTP
+│   ├── auth.py             # Autenticación con Supabase Auth
 │   ├── consultas.py        # Preguntas sobre transcripciones
 │   ├── database.py         # Conexión a Supabase
+│   ├── livekit_tokens.py   # Autorización y tokens de LiveKit
 │   ├── main.py             # Ejecución por línea de comandos
 │   ├── procesador.py       # Descarga, transcripción, resumen y actualización
 │   ├── temas.py            # Extracción y consulta de temas por workspace

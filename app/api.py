@@ -6,14 +6,21 @@ import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app.auth import CurrentUser, get_current_user
 from app.consultas import (
     OpenAIConfigurationError,
     TranscriptNotFoundError,
     answer_meeting_question,
+)
+from app.livekit_tokens import (
+    CallUnavailableError,
+    LiveKitConfigurationError,
+    MeetingAccessDeniedError,
+    create_livekit_token,
 )
 from app.procesador import (
     ESTADO_EN_PROCESO,
@@ -54,6 +61,7 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_methods=["POST", "GET"],
     allow_headers=[
+        "Authorization",
         "X-API-Key",
         "Content-Type",
         "ngrok-skip-browser-warning",
@@ -64,6 +72,23 @@ app.add_middleware(
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/reuniones/{meeting_id}/livekit-token")
+def obtener_token_livekit(
+    meeting_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> dict[str, str]:
+    try:
+        return create_livekit_token(meeting_id, current_user)
+    except LiveKitConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except MeetingNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except MeetingAccessDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except CallUnavailableError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 def _validar_api_key(x_api_key: Optional[str]) -> None:
