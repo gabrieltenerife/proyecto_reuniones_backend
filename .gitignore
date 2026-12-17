@@ -3,3 +3,5 @@
 /app/__pycache__/
 /data
 /local
+__pycache__/
+.pytest_cache/

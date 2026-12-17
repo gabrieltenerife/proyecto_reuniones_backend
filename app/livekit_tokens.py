@@ -71,13 +71,28 @@ def _get_call(meeting_id: int) -> dict[str, Any]:
         raise CallUnavailableError("La reunión no tiene una llamada configurada")
 
     call = response.data[0]
-    expires_at = datetime.fromisoformat(str(call["expires_at"]).replace("Z", "+00:00"))
+    try:
+        expires_at = datetime.fromisoformat(str(call["expires_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError) as error:
+        raise CallUnavailableError("La llamada no tiene una caducidad válida") from error
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at <= datetime.now(timezone.utc):
         raise CallUnavailableError("La llamada ha caducado")
 
     return call
+
+
+def authorize_meeting(meeting_id: int, user: CurrentUser) -> dict[str, Any]:
+    """Comprueba acceso sin exigir que la llamada siga activa (p. ej. para detener)."""
+    meeting = _get_meeting(meeting_id)
+    _check_meeting_access(meeting, user)
+    return meeting
+
+
+def authorized_call(meeting_id: int, user: CurrentUser) -> dict[str, Any]:
+    authorize_meeting(meeting_id, user)
+    return _get_call(meeting_id)
 
 
 def _get_display_name(user: CurrentUser) -> str:
@@ -105,9 +120,7 @@ def create_livekit_token(meeting_id: int, user: CurrentUser) -> dict[str, str]:
             "Faltan LIVEKIT_URL, LIVEKIT_API_KEY o LIVEKIT_API_SECRET"
         )
 
-    meeting = _get_meeting(meeting_id)
-    _check_meeting_access(meeting, user)
-    call = _get_call(meeting_id)
+    call = authorized_call(meeting_id, user)
     display_name = _get_display_name(user)
 
     token = (
