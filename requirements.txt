@@ -1,8 +1,0 @@
-fastapi==0.165.0
-uvicorn==0.55.0
-supabase==2.34.1
-livekit-api==2.0.1
-openai==3.60.0
-python-dotenv==1.2.4
-boto3==1.45.2
-httpx==0.28.1

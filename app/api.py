@@ -1,7 +1,6 @@
 """API HTTP para iniciar el procesamiento de una reunión ya subida."""
 
 import hmac
-import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -34,8 +33,6 @@ from app.procesador import (
     reservar_procesamiento,
 )
 from app.temas import list_recurring_themes
-from app.recording_api import router as recording_router
-from app.recording_service import supervisor as recording_supervisor
 
 
 logger = logging.getLogger(__name__)
@@ -44,16 +41,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     marcar_procesos_interrumpidos()
-    task = asyncio.create_task(recording_supervisor())
-    try:
-        yield
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    yield
 
 
 app = FastAPI(title="API de reuniones", lifespan=lifespan)
-app.include_router(recording_router)
 
 
 class PreguntaRequest(BaseModel):
