@@ -169,7 +169,77 @@ Los estados son `idle`, `starting`, `active`, `ending`, `complete` y `failed`. L
 
 El webhook `POST /webhooks/livekit` valida la firma y el hash del cuerpo. Al recibir la finalización, guarda `Docs.audio_path`; los eventos repetidos no vuelven a actualizarla. RoomComposite también termina cuando la sala queda vacía. Tras un periodo de inactividad, el backend apaga la EC2 únicamente si no existen grabaciones propias sin finalizar ni trabajos activos en LiveKit.
 
-**Limitación temporal:** para posponer la migración de Supabase, los estados de grabación se guardan en memoria. Esta fase requiere un solo worker de Uvicorn y no se debe reiniciar el backend durante una grabación. La persistencia en la base de datos se añadirá en la fase siguiente antes de producción.
+#### Prueba inicial sin cambiar la base de datos
+
+**Para esta primera prueba no ejecutes ninguna migración ni añadas columnas a Supabase.** La versión actual guarda los estados de grabación en memoria y solo necesita las columnas existentes `calls.room_name`, `calls.expires_at` y `Docs.audio_path`. La persistencia en `calls` queda para una fase posterior, antes de producción.
+
+Sigue estos pasos:
+
+1. **Configura Supabase Storage, no la base de datos.** En el panel de Supabase abre **Storage → Configuration → S3**, habilita el protocolo S3 y genera un Access Key y un Secret Key. Conserva el bucket existente `meeting-audios`; no crees otro. Completa en `.env`:
+
+   ```dotenv
+   SUPABASE_STORAGE_BUCKET=meeting-audios
+   SUPABASE_S3_ENDPOINT=https://<project-ref>.storage.supabase.co/storage/v1/s3
+   SUPABASE_S3_REGION=<region_indicada_por_supabase>
+   SUPABASE_S3_ACCESS_KEY=<access_key_s3>
+   SUPABASE_S3_SECRET_KEY=<secret_key_s3>
+   ```
+
+   Estas credenciales S3 son distintas de `SUPABASE_SECRET_KEY` y solo deben estar en el backend.
+
+2. **Configura el acceso a la EC2 de Egress.** Indica su ID y región en `.env`. Añade credenciales AWS si el backend no usa un rol IAM. La identidad AWS necesita `ec2:DescribeInstances`, `ec2:DescribeInstanceStatus`, `ec2:StartInstances` y `ec2:StopInstances`, limitada a esa instancia siempre que sea posible:
+
+   ```dotenv
+   EGRESS_EC2_INSTANCE_ID=i-xxxxxxxxxxxxxxxxx
+   AWS_REGION=<region_aws>
+   AWS_ACCESS_KEY_ID=<access_key_aws>
+   AWS_SECRET_ACCESS_KEY=<secret_key_aws>
+   EGRESS_IDLE_SHUTDOWN_DELAY_SECONDS=60
+   ```
+
+3. **Comprueba la red antes de grabar.** El Security Group de LiveKit debe admitir desde el Security Group de Egress TCP `7880` y `6379`, además del tráfico RTC TCP `7881` y UDP `50000-60000`. La EC2 de Egress necesita salida HTTPS hacia Supabase Storage y hacia la URL pública del backend. No hace falta crear otro LiveKit, Redis o trabajador Egress.
+
+4. **Prepara la URL pública del webhook.** Expón el puerto local `8000` mediante HTTPS, por ejemplo:
+
+   ```powershell
+   ngrok http 8000
+   ```
+
+   Copia el dominio generado y configura la ruta completa en `.env`:
+
+   ```dotenv
+   LIVEKIT_WEBHOOK_URL=https://<tu-dominio-ngrok>/webhooks/livekit
+   ```
+
+   La EC2 de Egress debe poder alcanzar esa URL pública.
+
+5. **Arranca el backend con un solo worker.** Desde la raíz del proyecto:
+
+   ```powershell
+   python -m uvicorn app.api:app --host 0.0.0.0 --port 8000
+   ```
+
+   No uses `--workers 2` ni un número superior. Comprueba que `https://<tu-dominio-ngrok>/health` responde correctamente. **No reinicies el backend desde este momento hasta que la grabación haya terminado**: al estar el estado en memoria, un reinicio lo borraría.
+
+6. **Prepara una llamada de prueba.** Debe existir una fila en `Docs` y otra en `calls` con el mismo `doc_id`, un `room_name` y un `expires_at` futuro. Entra en la llamada normalmente mediante `/livekit-token` y publica audio antes de iniciar la grabación.
+
+7. **Realiza la grabación.** Llama a `/reuniones/{meeting_id}/grabacion/iniciar` con el Bearer token de Supabase y consulta `/grabacion/estado` hasta que el estado sea `active`. Habla durante unos 20 o 30 segundos y llama a `/grabacion/detener`. El estado `ending` todavía no implica que el MP3 esté listo: continúa consultando hasta obtener `complete` y un `audio_path` no nulo.
+
+8. **Verifica el archivo y reutiliza el procesamiento.** Comprueba que el MP3 existe en `meeting-audios` usando la ruta devuelta y que `Docs.audio_path` contiene esa misma ruta. Después llama al endpoint ya existente:
+
+   ```http
+   POST /reuniones/{meeting_id}/procesar
+   X-API-Key: <REUNIONES_API_KEY>
+   ```
+
+   Consulta `/reuniones/{meeting_id}/estado` hasta que termine y verifica `transcripcion`, `texto_bruto`, `texto_resumido` y los temas como con un audio subido manualmente. Sin otros trabajos activos, la EC2 debería apagarse automáticamente después del periodo configurado.
+
+Si la prueba falla, no reinicies el backend durante la grabación. Consulta el estado `failed` y revisa los logs en las instancias:
+
+```bash
+sudo docker logs --tail 50 livekit-livekit-1
+sudo docker logs --tail 50 livekit-egress
+```
 
 ### Preguntar sobre una reunión
 
