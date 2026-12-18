@@ -22,6 +22,7 @@ from app.livekit_tokens import (
     MeetingAccessDeniedError,
     create_livekit_token,
 )
+from app.recording_api import router as recording_router
 from app.procesador import (
     ESTADO_EN_PROCESO,
     AudioNotFoundError,
@@ -45,6 +46,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="API de reuniones", lifespan=lifespan)
+app.include_router(recording_router)
 
 
 class PreguntaRequest(BaseModel):

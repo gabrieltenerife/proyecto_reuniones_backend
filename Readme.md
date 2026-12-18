@@ -44,13 +44,13 @@ source .venv/bin/activate
 Instala las dependencias:
 
 ```bash
-python -m pip install openai python-dotenv supabase fastapi uvicorn livekit-api
+python -m pip install openai python-dotenv supabase fastapi uvicorn livekit-api boto3
 ```
 
 ## Configuración
 
-1. Crea un archivo `.env` en la raíz del proyecto.
-2. Añade tu clave:
+1. Copia `.env.example` como `.env` en la raíz del proyecto.
+2. Completa tus credenciales y ajusta los valores necesarios:
 
     ```dotenv
     OPENAI_API_KEY=tu_clave_de_api
@@ -62,6 +62,18 @@ python -m pip install openai python-dotenv supabase fastapi uvicorn livekit-api
     LIVEKIT_URL=wss://livekit.midominio.com
     LIVEKIT_API_KEY=tu_api_key_de_livekit
     LIVEKIT_API_SECRET=tu_api_secret_de_livekit
+    # Grabación con Egress en Supabase Storage mediante su protocolo S3.
+    SUPABASE_S3_ENDPOINT=https://tu-proyecto.storage.supabase.co/storage/v1/s3
+    SUPABASE_S3_REGION=tu_region
+    SUPABASE_S3_ACCESS_KEY=tu_access_key_s3
+    SUPABASE_S3_SECRET_KEY=tu_secret_key_s3
+    EGRESS_EC2_INSTANCE_ID=i-xxxxxxxxxxxxxxxxx
+    AWS_REGION=tu_region_aws
+    # Solo si el backend no obtiene las credenciales AWS de un rol IAM:
+    AWS_ACCESS_KEY_ID=tu_access_key_aws
+    AWS_SECRET_ACCESS_KEY=tu_secret_key_aws
+    LIVEKIT_WEBHOOK_URL=https://tu-backend.example/webhooks/livekit
+    EGRESS_IDLE_SHUTDOWN_DELAY_SECONDS=60
     # Opcional: orígenes web permitidos, separados por comas.
     CORS_ORIGINS=https://tu-frontend.example
     ```
@@ -128,6 +140,37 @@ La respuesta contiene los dos valores necesarios para conectar el cliente de Liv
 
 El endpoint devuelve `401` si el access token es inválido, `403` si el usuario no tiene acceso, `404` si la reunión no existe, `409` si la llamada no está configurada o ha caducado y `503` si falta configuración de LiveKit.
 
+### Grabar una llamada con LiveKit Egress
+
+La grabación usa la sala y las mismas comprobaciones de acceso del token de LiveKit. Egress genera **solo audio MP3** y lo sube directamente al bucket `meeting-audios`; no se crea otro bucket ni otro flujo de procesamiento.
+
+```http
+POST /reuniones/{meeting_id}/grabacion/iniciar
+Authorization: Bearer <access_token_de_supabase>
+```
+
+El backend reserva la grabación, arranca la EC2 de Egress si está parada y solicita un RoomComposite de solo audio. Responde `202` con `recording_id`, `egress_id` y `status`. Solo se permite una grabación sin finalizar por reunión.
+
+Para detenerla:
+
+```http
+POST /reuniones/{meeting_id}/grabacion/detener
+Authorization: Bearer <access_token_de_supabase>
+```
+
+La respuesta `202` con estado `ending` no significa que el archivo ya esté subido. El frontend debe consultar:
+
+```http
+GET /reuniones/{meeting_id}/grabacion/estado
+Authorization: Bearer <access_token_de_supabase>
+```
+
+Los estados son `idle`, `starting`, `active`, `ending`, `complete` y `failed`. La consulta también reconcilia las grabaciones sin finalizar con `ListEgress` para recuperar un webhook terminal que se haya perdido. Cuando el estado sea `complete`, la respuesta incluirá `audio_path` y esa misma ruta ya estará guardada en `Docs.audio_path`. Entonces se llama al endpoint existente `POST /reuniones/{meeting_id}/procesar` y se consulta `/reuniones/{meeting_id}/estado` como con cualquier audio subido manualmente.
+
+El webhook `POST /webhooks/livekit` valida la firma y el hash del cuerpo. Al recibir la finalización, guarda `Docs.audio_path`; los eventos repetidos no vuelven a actualizarla. RoomComposite también termina cuando la sala queda vacía. Tras un periodo de inactividad, el backend apaga la EC2 únicamente si no existen grabaciones propias sin finalizar ni trabajos activos en LiveKit.
+
+**Limitación temporal:** para posponer la migración de Supabase, los estados de grabación se guardan en memoria. Esta fase requiere un solo worker de Uvicorn y no se debe reiniciar el backend durante una grabación. La persistencia en la base de datos se añadirá en la fase siguiente antes de producción.
+
 ### Preguntar sobre una reunión
 
 Cuando la transcripción esté lista, envía una pregunta como JSON. El endpoint usa `texto_bruto` como contexto y no guarda la pregunta ni la respuesta en nuestra base de datos:
@@ -160,14 +203,20 @@ X-API-Key: una_clave_larga_aleatoria
 │   ├── auth.py             # Autenticación con Supabase Auth
 │   ├── consultas.py        # Preguntas sobre transcripciones
 │   ├── database.py         # Conexión a Supabase
+│   ├── egress_ec2.py       # Arranque y apagado de la EC2 de Egress
+│   ├── livekit_egress.py   # Grabaciones MP3 y validación de webhooks
 │   ├── livekit_tokens.py   # Autorización y tokens de LiveKit
+│   ├── recording_api.py    # Endpoints de grabación y webhook
+│   ├── recording_config.py # Configuración de Egress, AWS y Supabase S3
+│   ├── recording_service.py # Coordinación del ciclo de grabación
 │   ├── main.py             # Ejecución por línea de comandos
 │   ├── procesador.py       # Descarga, transcripción, resumen y actualización
 │   ├── temas.py            # Extracción y consulta de temas por workspace
 │   ├── transcriptor.py     # Flujo anterior con audio local (legacy)
 │   ├── unificador.py       # Flujo anterior (legacy)
 │   └── resume.py           # Flujo anterior (legacy)
-├── .env                    # Clave de API; no debe subirse
+├── .env.example            # Plantilla de configuración sin secretos
+├── .env                    # Credenciales locales; no debe subirse
 └── README.md
 ```
 
