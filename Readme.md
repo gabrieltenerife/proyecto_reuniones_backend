@@ -56,7 +56,6 @@ python -m pip install openai python-dotenv supabase fastapi uvicorn livekit-api
     OPENAI_API_KEY=tu_clave_de_api
     SUPABASE_URL=https://vxagataaejcqsrojdniw.supabase.co
     SUPABASE_SECRET_KEY=tu_clave_secreta_nueva
-    REUNIONES_API_KEY=una_clave_larga_aleatoria
     SUPABASE_STORAGE_BUCKET=meeting-audios
     OPENAI_SUMMARY_MODEL=gpt-6-luna
     LIVEKIT_URL=wss://livekit.midominio.com
@@ -76,11 +75,13 @@ Arranca la API desde la raíz del proyecto:
 python -m uvicorn app.api:app --host 0.0.0.0 --port 8000
 ```
 
+Todos los endpoints, salvo `/health` y los de invitados, exigen el access token de Supabase Auth del usuario. Devuelven `401` si falta o no es válido y `403` si el usuario no tiene acceso a esa reunión o workspace.
+
 Después de subir el audio y guardar `audio_path`, el frontend solicita el procesamiento. La API responde `202` de inmediato y procesa la reunión en segundo plano:
 
 ```js
 const apiBase = API_URL.replace(/\/+$/, "");
-const headers = { "X-API-Key": API_KEY, "ngrok-skip-browser-warning": "1" };
+const headers = { Authorization: `Bearer ${accessToken}`, "ngrok-skip-browser-warning": "1" };
 
 const respuesta = await fetch(`${apiBase}/reuniones/${meetingId}/procesar`, {
   method: "POST",
@@ -95,7 +96,7 @@ Para saber cuándo termina, consulta el estado:
 
 ```http
 GET /reuniones/{meeting_id}/estado
-X-API-Key: una_clave_larga_aleatoria
+Authorization: Bearer <access_token_de_supabase>
 ```
 
 ```json
@@ -128,13 +129,34 @@ La respuesta contiene los dos valores necesarios para conectar el cliente de Liv
 
 El endpoint devuelve `401` si el access token es inválido, `403` si el usuario no tiene acceso, `404` si la reunión no existe, `409` si la llamada no está configurada o ha caducado y `503` si falta configuración de LiveKit.
 
+### Invitados sin cuenta
+
+El enlace de invitación lleva `calls.code`. Estos endpoints no piden sesión, limitan las peticiones por IP y solo dan acceso a esa llamada:
+
+| Endpoint | Uso |
+| --- | --- |
+| `GET /invitados/{codigo}` | Título, organizador y si se graba |
+| `POST /invitados/{codigo}/solicitudes` | Pide entrar: `{"nombre": "...", "acepta_grabacion": true}`. Devuelve `solicitud_id` y `secreto` |
+| `POST /invitados/{codigo}/solicitudes/{id}/estado` | Con `{"secreto": "..."}`, dice si está `esperando`, `admitido` (con `url` y `token`), `rechazado` o `terminada` |
+
+Para quien organiza, con su access token:
+
+| Endpoint | Uso |
+| --- | --- |
+| `GET /reuniones/{id}/sala-espera` | Quién espera |
+| `POST /reuniones/{id}/solicitudes/{solicitud}/admitir` | Deja entrar |
+| `POST /reuniones/{id}/solicitudes/{solicitud}/rechazar` | No deja entrar |
+| `POST /reuniones/{id}/cerrar-sala` | Desconecta a todos al terminar |
+
+El límite por IP se guarda en memoria. Detrás de un proxy en otra máquina, arranca uvicorn con `--forwarded-allow-ips` y la IP del proxy; si no, todos los invitados comparten el mismo límite.
+
 ### Preguntar sobre una reunión
 
 Cuando la transcripción esté lista, envía una pregunta como JSON. El endpoint usa `texto_bruto` como contexto y no guarda la pregunta ni la respuesta en nuestra base de datos:
 
 ```http
 POST /reuniones/{meeting_id}/preguntar
-X-API-Key: una_clave_larga_aleatoria
+Authorization: Bearer <access_token_de_supabase>
 Content-Type: application/json
 
 {"pregunta": "¿Qué tareas se acordaron y quién es responsable?"}
@@ -148,7 +170,7 @@ Al procesar una reunión que tenga `workspace_id`, el backend extrae sus temas, 
 
 ```http
 GET /workspaces/{workspace_id}/temas-recurrentes
-X-API-Key: una_clave_larga_aleatoria
+Authorization: Bearer <access_token_de_supabase>
 ```
 
 ## Estructura
@@ -156,10 +178,12 @@ X-API-Key: una_clave_larga_aleatoria
 ```text
 .
 ├── app/
+│   ├── acceso.py           # Permisos sobre reuniones y workspaces
 │   ├── api.py              # Endpoints HTTP
 │   ├── auth.py             # Autenticación con Supabase Auth
 │   ├── consultas.py        # Preguntas sobre transcripciones
 │   ├── database.py         # Conexión a Supabase
+│   ├── invitados.py        # Entrada de invitados y sala de espera
 │   ├── livekit_tokens.py   # Autorización y tokens de LiveKit
 │   ├── main.py             # Ejecución por línea de comandos
 │   ├── procesador.py       # Descarga, transcripción, resumen y actualización
@@ -173,4 +197,4 @@ X-API-Key: una_clave_larga_aleatoria
 
 ## Estado del proyecto
 
-El procesamiento corre en segundo plano dentro del proceso de la API. Si el servidor se reinicia mientras una reunión está `En proceso`, al arrancar se marca como `error` y puede volver a procesarse. Con varios workers o instancias, la marca de arranque debería ejecutarse una sola vez. No incluyas una clave secreta en código frontend desplegado públicamente; para producción, protege este endpoint mediante autenticación de usuario o un servicio backend de confianza.
+El procesamiento corre en segundo plano dentro del proceso de la API. Si el servidor se reinicia mientras una reunión está `En proceso`, al arrancar se marca como `error` y puede volver a procesarse. Con varios workers o instancias, la marca de arranque debería ejecutarse una sola vez.

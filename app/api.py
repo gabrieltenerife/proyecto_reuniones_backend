@@ -1,21 +1,26 @@
 """API HTTP para iniciar el procesamiento de una reunión ya subida."""
 
-import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from uuid import UUID
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app.acceso import (
+    require_can_process,
+    require_meeting_access,
+    require_workspace_access,
+)
 from app.auth import CurrentUser, get_current_user
 from app.consultas import (
     OpenAIConfigurationError,
     TranscriptNotFoundError,
     answer_meeting_question,
 )
+from app.invitados import router as guests_router
 from app.livekit_tokens import (
     CallUnavailableError,
     LiveKitConfigurationError,
@@ -62,6 +67,7 @@ app.add_middleware(
     allow_methods=["POST", "GET"],
     allow_headers=[
         "Authorization",
+        # Ya no se usa: se admite mientras quede algún frontend antiguo que la envíe.
         "X-API-Key",
         "Content-Type",
         "ngrok-skip-browser-warning",
@@ -91,29 +97,19 @@ def obtener_token_livekit(
         raise HTTPException(status_code=409, detail=str(error)) from error
 
 
-def _validar_api_key(x_api_key: Optional[str]) -> None:
-    expected_key = os.getenv("REUNIONES_API_KEY")
-    if not expected_key:
-        raise HTTPException(
-            status_code=503,
-            detail="El backend no tiene configurada la clave de acceso",
-        )
-    if not x_api_key or not hmac.compare_digest(x_api_key, expected_key):
-        raise HTTPException(status_code=401, detail="API key inválida")
-
-
 @app.post("/reuniones/{meeting_id}/procesar", status_code=202)
 def procesar_reunion(
     meeting_id: int,
     background_tasks: BackgroundTasks,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict[str, object]:
-    _validar_api_key(x_api_key)
-
     try:
+        require_can_process(meeting_id, current_user)
         reservar_procesamiento(meeting_id)
     except MeetingNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except MeetingAccessDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except (AudioNotFoundError, ProcesoEnCursoError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -124,23 +120,23 @@ def procesar_reunion(
 @app.get("/reuniones/{meeting_id}/estado")
 def estado_reunion(
     meeting_id: int,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict[str, object]:
-    _validar_api_key(x_api_key)
-
     try:
+        require_meeting_access(meeting_id, current_user)
         return obtener_estado(meeting_id)
     except MeetingNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except MeetingAccessDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
 
 
 @app.post("/reuniones/{meeting_id}/preguntar")
 def preguntar_sobre_reunion(
     meeting_id: int,
     body: PreguntaRequest,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict[str, object]:
-    _validar_api_key(x_api_key)
     question = body.pregunta.strip()
     if not question:
         raise HTTPException(
@@ -149,10 +145,13 @@ def preguntar_sobre_reunion(
         )
 
     try:
+        require_meeting_access(meeting_id, current_user)
         answer = answer_meeting_question(meeting_id, question)
         return {"id": meeting_id, "pregunta": question, "respuesta": answer}
     except MeetingNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except MeetingAccessDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except TranscriptNotFoundError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except OpenAIConfigurationError as error:
@@ -167,11 +166,17 @@ def preguntar_sobre_reunion(
 
 @app.get("/workspaces/{workspace_id}/temas-recurrentes")
 def temas_recurrentes(
-    workspace_id: str,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    workspace_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict[str, object]:
-    _validar_api_key(x_api_key)
+    try:
+        require_workspace_access(str(workspace_id), current_user)
+    except MeetingAccessDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     return {
-        "workspace_id": workspace_id,
-        "temas": list_recurring_themes(workspace_id),
+        "workspace_id": str(workspace_id),
+        "temas": list_recurring_themes(str(workspace_id)),
     }
+
+
+app.include_router(guests_router)
