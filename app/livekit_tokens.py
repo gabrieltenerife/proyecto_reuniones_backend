@@ -95,6 +95,13 @@ def _get_display_name(user: CurrentUser) -> str:
     return user.email or user.id
 
 
+def get_authorized_call(meeting_id: int, user: CurrentUser) -> dict[str, Any]:
+    """Comprueba el acceso y devuelve la llamada disponible de la reunión."""
+    meeting = _get_meeting(meeting_id)
+    _check_meeting_access(meeting, user)
+    return _get_call(meeting_id)
+
+
 def create_livekit_token(meeting_id: int, user: CurrentUser) -> dict[str, str]:
     """Comprueba el acceso del usuario y crea un token limitado a su llamada."""
     server_url = (os.getenv("LIVEKIT_URL") or "").strip()
@@ -105,9 +112,7 @@ def create_livekit_token(meeting_id: int, user: CurrentUser) -> dict[str, str]:
             "Faltan LIVEKIT_URL, LIVEKIT_API_KEY o LIVEKIT_API_SECRET"
         )
 
-    meeting = _get_meeting(meeting_id)
-    _check_meeting_access(meeting, user)
-    call = _get_call(meeting_id)
+    call = get_authorized_call(meeting_id, user)
     display_name = _get_display_name(user)
 
     token = (
