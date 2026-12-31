@@ -1,10 +1,12 @@
 """Autenticación de usuarios mediante Supabase Auth."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from supabase_auth.errors import AuthError
+from supabase_auth.types import User
 
 from app.database import supabase
 
@@ -16,6 +18,12 @@ bearer_scheme = HTTPBearer(auto_error=False)
 class CurrentUser:
     id: str
     email: str | None
+
+
+def is_banned(user: User) -> bool:
+    # La librería lo deja como texto, a diferencia de las demás fechas.
+    until = user.banned_until
+    return bool(until) and datetime.fromisoformat(until) > datetime.now(timezone.utc)
 
 
 def _invalid_token() -> HTTPException:
@@ -40,5 +48,9 @@ def get_current_user(
 
     if response is None or response.user is None:
         raise _invalid_token()
+
+    # El token de una cuenta bloqueada sigue siendo válido hasta que caduca.
+    if is_banned(response.user):
+        raise HTTPException(status_code=403, detail="Esta cuenta está bloqueada")
 
     return CurrentUser(id=str(response.user.id), email=response.user.email)
