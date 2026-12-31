@@ -77,6 +77,11 @@ class RecordingService:
         self._recordings: dict[int, Recording] = {}
         self._ec2_lock = asyncio.Lock()
 
+    def has_unfinished(self, meeting_id: int) -> bool:
+        """Su audio todavía está por guardarse, aunque la llamada haya terminado."""
+        record = self._recordings.get(meeting_id)
+        return record is not None and record.status in UNFINISHED_STATUSES
+
     async def start_recording(self, meeting_id: int, user: CurrentUser) -> dict[str, Any]:
         config = load_recording_config()
         call = await asyncio.to_thread(get_authorized_call, meeting_id, user)

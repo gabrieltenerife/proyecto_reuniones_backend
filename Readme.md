@@ -286,6 +286,14 @@ GET /workspaces/{workspace_id}/temas-recurrentes
 Authorization: Bearer <access_token_de_supabase>
 ```
 
+### Eliminar la cuenta y traspasar un workspace
+
+- `POST /workspaces/{id}/transferir` con `{"usuario_id": "..."}`: solo el propietario, a otro miembro. Quien lo cede queda como editor.
+- `GET /mi-cuenta/eliminacion`: qué se borraría y qué lo impide.
+- `POST /mi-cuenta/eliminar` con `{"username": "..."}`: borra la cuenta sin vuelta atrás.
+
+Se rechaza (409) si la persona es propietaria de un workspace con más miembros o tiene una llamada en curso. Se borran sus workspaces sin más miembros, sus reuniones privadas o de esos workspaces, y sus archivos. Las reuniones que creó en workspaces ajenos pasan al propietario de cada uno.
+
 ## Estructura
 
 ```text

@@ -20,6 +20,7 @@ from app.consultas import (
     TranscriptNotFoundError,
     answer_meeting_question,
 )
+from app.cuenta import router as own_account_router
 from app.invitados import router as guests_router
 from app.livekit_tokens import (
     CallUnavailableError,
@@ -182,3 +183,4 @@ def temas_recurrentes(
 
 
 app.include_router(guests_router)
+app.include_router(own_account_router)
