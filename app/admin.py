@@ -1,9 +1,9 @@
 """Panel de administración: cuentas y workspaces, sin acceso al contenido de las reuniones."""
 
 import logging
-import os
 import secrets
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -28,6 +28,7 @@ from app.cuenta import (
 )
 from app.database import TABLE_NAME, all_rows, supabase
 from app.procesador import ESTADO_ERROR
+from app.roles import PERMISSIONS, Rol, allowed_on, assignable, is_admin, role_of
 
 
 logger = logging.getLogger(__name__)
@@ -40,29 +41,22 @@ ACTIVITY_DAYS = 182
 PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
-def _admin_emails() -> set[str]:
-    raw = os.getenv("ADMIN_EMAILS") or ""
-    return {email.strip().lower() for email in raw.split(",") if email.strip()}
+def require(permission: str) -> Callable[..., CurrentUser]:
+    def check(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+        if permission not in PERMISSIONS[user.role]:
+            raise HTTPException(403, "Tu rol no permite hacer esto")
+        return user
 
-
-def is_admin(email: str | None) -> bool:
-    """Sin ADMIN_EMAILS no hay administradores."""
-    return bool(email) and email.strip().lower() in _admin_emails()
-
-
-def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-    if not is_admin(user.email):
-        raise HTTPException(403, "Solo los administradores pueden hacer esto")
-    return user
+    return check
 
 
 account_router = APIRouter()
-router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/admin", dependencies=[Depends(require("ver"))])
 
 
 @account_router.get("/mi-cuenta")
-def mi_cuenta(user: CurrentUser = Depends(get_current_user)) -> dict[str, bool]:
-    return {"admin": is_admin(user.email)}
+def mi_cuenta(user: CurrentUser = Depends(get_current_user)) -> dict[str, Any]:
+    return {"rol": user.role, "permisos": sorted(PERMISSIONS[user.role])}
 
 
 def _all_users() -> list[User]:
@@ -84,6 +78,10 @@ def _usernames() -> dict[str, str]:
     return {row["id"]: row["username"] for row in all_rows("profiles", "id,username", "id")}
 
 
+def _role(user: User) -> Rol:
+    return role_of(user.email, user.app_metadata)
+
+
 def _describe(user: User, username: str | None, meetings: int, workspaces: int) -> dict[str, Any]:
     return {
         "id": user.id,
@@ -94,7 +92,7 @@ def _describe(user: User, username: str | None, meetings: int, workspaces: int) 
         "reuniones": meetings,
         "workspaces": workspaces,
         "bloqueado": is_banned(user),
-        "admin": is_admin(user.email),
+        "rol": _role(user),
     }
 
 
@@ -120,11 +118,15 @@ def _user(user_id: UUID) -> User:
         raise _auth_failure(error, "No se pudo leer la cuenta") from error
 
 
-def _normal_user(user_id: UUID) -> User:
-    """Las cuentas de administrador, también la propia, no se tocan desde el panel."""
+def _allowed(actor: CurrentUser, user: User) -> frozenset[str]:
+    return allowed_on(actor.id, actor.role, user.id, _role(user))
+
+
+def _target(user_id: UUID, actor: CurrentUser, permission: str) -> User:
+    """La cuenta, si quien lo pide puede hacer eso con ella."""
     user = _user(user_id)
-    if is_admin(user.email):
-        raise HTTPException(409, "No se puede hacer esto con la cuenta de un administrador")
+    if permission not in _allowed(actor, user):
+        raise HTTPException(403, "No puedes hacer esto con esta cuenta")
     return user
 
 
@@ -215,7 +217,7 @@ def _temporary_password() -> str:
 
 @router.post("/usuarios", status_code=201)
 def crear_usuario(
-    body: DatosUsuario, admin: CurrentUser = Depends(require_admin)
+    body: DatosUsuario, actor: CurrentUser = Depends(require("crear"))
 ) -> dict[str, str]:
     _refuse_admin_email(body.email)
     _check_available(body)
@@ -233,12 +235,14 @@ def crear_usuario(
         if getattr(error, "code", None) == "email_exists":
             raise HTTPException(409, "Ya hay una cuenta con ese correo") from error
         raise _auth_failure(error, "No se pudo crear la cuenta") from error
-    logger.info("Admin %s creó la cuenta %s", admin.id, user.id)
+    logger.info("Panel: %s creó la cuenta %s", actor.id, user.id)
     return {"id": user.id, "contrasena": password}
 
 
 @router.get("/usuarios/{user_id}")
-def ver_usuario(user_id: UUID) -> dict[str, Any]:
+def ver_usuario(
+    user_id: UUID, actor: CurrentUser = Depends(require("ver"))
+) -> dict[str, Any]:
     user = _user(user_id)
     profiles = all_rows("profiles", "username", "id", id=user.id)
     meetings = all_rows(TABLE_NAME, "id", "id", owner_id=user.id)
@@ -250,6 +254,8 @@ def ver_usuario(user_id: UUID) -> dict[str, Any]:
     username = profiles[0]["username"] if profiles else None
     return {
         **_describe(user, username, len(meetings), owned),
+        "puede": sorted(_allowed(actor, user)),
+        "roles_posibles": assignable(actor.role),
         "acceso": (user.app_metadata or {}).get("providers") or [],
         "miembro_de": [
             {
@@ -264,14 +270,14 @@ def ver_usuario(user_id: UUID) -> dict[str, Any]:
 
 @router.post("/usuarios/{user_id}")
 def editar_usuario(
-    user_id: UUID, body: DatosUsuario, admin: CurrentUser = Depends(require_admin)
+    user_id: UUID, body: DatosUsuario, actor: CurrentUser = Depends(require("nombre"))
 ) -> dict[str, str]:
-    user = _user(user_id)
+    user = _target(user_id, actor, "nombre")
     old_email = user.email or ""
     new_email = body.email != old_email.lower()
     if new_email:
-        if is_admin(old_email):
-            raise HTTPException(409, "El correo de un administrador se cambia en ADMIN_EMAILS")
+        if "correo" not in _allowed(actor, user):
+            raise HTTPException(403, "No puedes cambiar el correo de esta cuenta")
         _refuse_admin_email(body.email)
     _check_available(body, user.id)
 
@@ -291,7 +297,7 @@ def editar_usuario(
             raise HTTPException(409, "Ese nombre de usuario ya está en uso") from error
         logger.exception("No se pudo guardar el perfil %s", user.id)
         raise HTTPException(502, "No se pudieron guardar los cambios") from error
-    logger.info("Admin %s editó la cuenta %s", admin.id, user.id)
+    logger.info("Panel: %s editó la cuenta %s", actor.id, user.id)
     return {"id": user.id, "username": body.username, "email": body.email}
 
 
@@ -304,53 +310,77 @@ def _set_email(user_id: str, email: str) -> None:
 
 @router.post("/usuarios/{user_id}/contrasena")
 def nueva_contrasena(
-    user_id: UUID, admin: CurrentUser = Depends(require_admin)
+    user_id: UUID, actor: CurrentUser = Depends(require("contrasena"))
 ) -> dict[str, str]:
     """Supabase cierra las sesiones que esa persona tuviera abiertas."""
-    user = _normal_user(user_id)
+    user = _target(user_id, actor, "contrasena")
     password = _temporary_password()
     try:
         supabase.auth.admin.update_user_by_id(user.id, {"password": password})
     except AuthError as error:
         raise _auth_failure(error, "No se pudo cambiar la contraseña") from error
-    logger.info("Admin %s cambió la contraseña de %s", admin.id, user.id)
+    logger.info("Panel: %s cambió la contraseña de %s", actor.id, user.id)
     return {"contrasena": password}
 
 
-def _set_ban(user: User, duration: str, admin: CurrentUser) -> dict[str, Any]:
+def _set_ban(user: User, duration: str, actor: CurrentUser) -> dict[str, Any]:
     try:
         updated = supabase.auth.admin.update_user_by_id(user.id, {"ban_duration": duration}).user
     except AuthError as error:
         raise _auth_failure(error, "No se pudo cambiar el bloqueo de la cuenta") from error
-    logger.info("Admin %s cambió el bloqueo de %s a %s", admin.id, user.id, duration)
+    logger.info("Panel: %s cambió el bloqueo de %s a %s", actor.id, user.id, duration)
     return {"id": user.id, "bloqueado": is_banned(updated)}
 
 
 @router.post("/usuarios/{user_id}/bloquear")
-def bloquear(user_id: UUID, admin: CurrentUser = Depends(require_admin)) -> dict[str, Any]:
-    return _set_ban(_normal_user(user_id), BAN_DURATION, admin)
+def bloquear(user_id: UUID, actor: CurrentUser = Depends(require("bloquear"))) -> dict[str, Any]:
+    return _set_ban(_target(user_id, actor, "bloquear"), BAN_DURATION, actor)
 
 
 @router.post("/usuarios/{user_id}/desbloquear")
-def desbloquear(user_id: UUID, admin: CurrentUser = Depends(require_admin)) -> dict[str, Any]:
-    return _set_ban(_user(user_id), "none", admin)
+def desbloquear(user_id: UUID, actor: CurrentUser = Depends(require("desbloquear"))) -> dict[str, Any]:
+    return _set_ban(_target(user_id, actor, "desbloquear"), "none", actor)
+
+
+class CambioRol(BaseModel):
+    rol: Rol
+
+
+@router.post("/usuarios/{user_id}/rol")
+def cambiar_rol_usuario(
+    user_id: UUID, body: CambioRol, actor: CurrentUser = Depends(require("roles"))
+) -> dict[str, str]:
+    """Vale desde la siguiente petición: el rol se lee de Supabase cada vez."""
+    if body.rol not in assignable(actor.role):
+        raise HTTPException(403, "No puedes dar ese rol")
+    user = _target(user_id, actor, "roles")
+    # Con null, Supabase borra la clave: "usuario" es no tener rol.
+    role = None if body.rol == "usuario" else body.rol
+    try:
+        supabase.auth.admin.update_user_by_id(user.id, {"app_metadata": {"rol": role}})
+    except AuthError as error:
+        raise _auth_failure(error, "No se pudo cambiar el rol") from error
+    logger.info("Panel: %s dio el rol %s a %s", actor.id, body.rol, user.id)
+    return {"id": user.id, "rol": body.rol}
 
 
 @router.get("/usuarios/{user_id}/eliminacion")
-def previsualizar_eliminacion(user_id: UUID) -> dict[str, Any]:
-    return deletion_preview(_normal_user(user_id).id)
+def previsualizar_eliminacion(
+    user_id: UUID, actor: CurrentUser = Depends(require("eliminar"))
+) -> dict[str, Any]:
+    return deletion_preview(_target(user_id, actor, "eliminar").id)
 
 
 @router.post("/usuarios/{user_id}/eliminar")
 def eliminar_usuario(
-    user_id: UUID, body: Confirmacion, admin: CurrentUser = Depends(require_admin)
+    user_id: UUID, body: Confirmacion, actor: CurrentUser = Depends(require("eliminar"))
 ) -> dict[str, bool]:
-    user = _normal_user(user_id)
+    user = _target(user_id, actor, "eliminar")
     profiles = all_rows("profiles", "username", "id", id=user.id)
     if body.username.strip() != (profiles[0]["username"] if profiles else user.email):
         raise HTTPException(422, "El nombre de usuario no coincide")
     delete_account(user.id)
-    logger.info("Admin %s eliminó la cuenta %s", admin.id, user.id)
+    logger.info("Panel: %s eliminó la cuenta %s", actor.id, user.id)
     return {"ok": True}
 
 
@@ -375,6 +405,28 @@ def _workspace(workspace_id: UUID) -> dict[str, Any]:
     if not found:
         raise HTTPException(404, "Ese workspace no existe")
     return found[0]
+
+
+def _owner_id(workspace: dict[str, Any], roles: dict[str, str]) -> str:
+    # Manda el rol: "created_by" solo sirve si nadie figura como propietario.
+    owners = (user_id for user_id, role in roles.items() if role == "owner")
+    return next(owners, workspace["created_by"])
+
+
+def _can_manage(actor: CurrentUser, owner_id: str) -> bool:
+    """Los suyos y los de quien esté por debajo."""
+    if "workspaces" not in PERMISSIONS[actor.role]:
+        return False
+    if owner_id == actor.id:
+        return True
+    return "workspaces" in _allowed(actor, _user(UUID(owner_id)))
+
+
+def _managed(workspace_id: UUID, actor: CurrentUser) -> dict[str, Any]:
+    workspace = _workspace(workspace_id)
+    if not _can_manage(actor, _owner_id(workspace, member_roles(workspace["id"]))):
+        raise HTTPException(403, "No puedes gestionar este workspace")
+    return workspace
 
 
 def _require_removable(workspace: str, user_id: str) -> None:
@@ -408,9 +460,12 @@ def listar_workspaces() -> list[dict[str, Any]]:
 
 
 @router.get("/workspaces/{workspace_id}")
-def ver_workspace(workspace_id: UUID) -> dict[str, Any]:
+def ver_workspace(
+    workspace_id: UUID, actor: CurrentUser = Depends(require("ver"))
+) -> dict[str, Any]:
     workspace = _workspace(workspace_id)
     roles = member_roles(workspace["id"])
+    manages = _can_manage(actor, _owner_id(workspace, roles))
     profiles = {
         row["id"]: row for row in all_rows("profiles", "id,username,email", "id") if row["id"] in roles
     }
@@ -418,6 +473,8 @@ def ver_workspace(workspace_id: UUID) -> dict[str, Any]:
         "id": workspace["id"],
         "nombre": workspace["name"],
         "creado": workspace["created_at"],
+        "puede_gestionar": manages,
+        "puede_eliminar": manages and "eliminar" in PERMISSIONS[actor.role],
         "reuniones": len(all_rows(TABLE_NAME, "id", "id", workspace_id=workspace["id"])),
         "miembros": [
             {
@@ -433,58 +490,56 @@ def ver_workspace(workspace_id: UUID) -> dict[str, Any]:
 
 @router.post("/workspaces/{workspace_id}")
 def renombrar_workspace(
-    workspace_id: UUID, body: NombreWorkspace, admin: CurrentUser = Depends(require_admin)
+    workspace_id: UUID, body: NombreWorkspace, actor: CurrentUser = Depends(require("workspaces"))
 ) -> dict[str, bool]:
-    workspace = _workspace(workspace_id)["id"]
+    workspace = _managed(workspace_id, actor)["id"]
     supabase.table("workspaces").update({"name": body.nombre}).eq("id", workspace).execute()
-    logger.info("Admin %s renombró el workspace %s", admin.id, workspace)
+    logger.info("Panel: %s renombró el workspace %s", actor.id, workspace)
     return {"ok": True}
 
 
 @router.post("/workspaces/{workspace_id}/propietario")
 def cambiar_propietario(
-    workspace_id: UUID, body: Traspaso, admin: CurrentUser = Depends(require_admin)
+    workspace_id: UUID, body: Traspaso, actor: CurrentUser = Depends(require("workspaces"))
 ) -> dict[str, bool]:
-    workspace = _workspace(workspace_id)
+    workspace = _managed(workspace_id, actor)
     target = str(body.usuario_id)
     roles = member_roles(workspace["id"])
-    # Manda el rol: "created_by" solo sirve si nadie figura como propietario.
-    owner = next((uid for uid, role in roles.items() if role == "owner"), workspace["created_by"])
-    transfer(workspace["id"], owner, target, roles)
-    logger.info("Admin %s dio el workspace %s a %s", admin.id, workspace["id"], target)
+    transfer(workspace["id"], _owner_id(workspace, roles), target, roles)
+    logger.info("Panel: %s dio el workspace %s a %s", actor.id, workspace["id"], target)
     return {"ok": True}
 
 
 @router.post("/workspaces/{workspace_id}/miembros/{user_id}")
 def cambiar_rol(
-    workspace_id: UUID, user_id: UUID, body: RolMiembro, admin: CurrentUser = Depends(require_admin)
+    workspace_id: UUID, user_id: UUID, body: RolMiembro, actor: CurrentUser = Depends(require("workspaces"))
 ) -> dict[str, bool]:
-    workspace, member = str(workspace_id), str(user_id)
+    workspace, member = _managed(workspace_id, actor)["id"], str(user_id)
     _require_removable(workspace, member)
     set_role(workspace, member, body.rol)
-    logger.info("Admin %s hizo %s a %s en %s", admin.id, body.rol, member, workspace)
+    logger.info("Panel: %s hizo %s a %s en %s", actor.id, body.rol, member, workspace)
     return {"ok": True}
 
 
 @router.post("/workspaces/{workspace_id}/miembros/{user_id}/quitar")
 def quitar_miembro(
-    workspace_id: UUID, user_id: UUID, admin: CurrentUser = Depends(require_admin)
+    workspace_id: UUID, user_id: UUID, actor: CurrentUser = Depends(require("workspaces"))
 ) -> dict[str, bool]:
     """Como en la app: las reuniones que compartió se quedan en el workspace."""
-    workspace, member = str(workspace_id), str(user_id)
+    workspace, member = _managed(workspace_id, actor)["id"], str(user_id)
     _require_removable(workspace, member)
     supabase.table("workspace_members").delete().eq("workspace_id", workspace).eq(
         "user_id", member
     ).execute()
-    logger.info("Admin %s quitó a %s de %s", admin.id, member, workspace)
+    logger.info("Panel: %s quitó a %s de %s", actor.id, member, workspace)
     return {"ok": True}
 
 
 @router.post("/workspaces/{workspace_id}/eliminar")
 def eliminar_workspace(
-    workspace_id: UUID, admin: CurrentUser = Depends(require_admin)
+    workspace_id: UUID, actor: CurrentUser = Depends(require("eliminar"))
 ) -> dict[str, bool]:
-    workspace = _workspace(workspace_id)["id"]
+    workspace = _managed(workspace_id, actor)["id"]
     delete_workspace(workspace)
-    logger.info("Admin %s eliminó el workspace %s", admin.id, workspace)
+    logger.info("Panel: %s eliminó el workspace %s", actor.id, workspace)
     return {"ok": True}

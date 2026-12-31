@@ -14,9 +14,10 @@ import app.api as api_module
 import app.auth as auth
 import app.cuenta as cuenta
 import app.database as database
+from app.roles import FULL, PERMISSIONS, ROLES, role_of
 from fakes import Query, Storage
 
-BOSS, BOSS2, ANA, LEO = (str(uuid4()) for _ in range(4))
+BOSS, BOSS2, ANA, LEO, EMP, SUP = (str(uuid4()) for _ in range(6))
 TEAM, SOLO = (str(uuid4()) for _ in range(2))
 NOW = datetime.now(timezone.utc)
 LATER, BEFORE = ((NOW + timedelta(hours=h)).isoformat() for h in (1, -1))
@@ -39,10 +40,10 @@ class FakeAuth:
         for i, email in [(BOSS, "Boss@x.com"), (BOSS2, "boss2@x.com"), (ANA, "ana@x.com"), (LEO, "leo@x.com")]:
             self.add(i, email)
 
-    def add(self, i, email):
+    def add(self, i, email, role=None):
         self.users[i] = SimpleNamespace(
             id=i, email=email, created_at=NOW, last_sign_in_at=None, banned_until=None,
-            app_metadata={"providers": ["email"]},
+            app_metadata={"providers": ["email"], "rol": role},
         )
 
     def list_users(self, page, per_page):
@@ -70,6 +71,8 @@ class FakeAuth:
         if "email" in attributes:
             assert attributes["email_confirm"] is True
             user.email = attributes["email"]
+        if "app_metadata" in attributes:
+            user.app_metadata |= attributes["app_metadata"]
         if "password" in attributes:
             self.passwords[uid] = attributes["password"]
         return SimpleNamespace(user=user)
@@ -125,10 +128,21 @@ def db(monkeypatch):
     api_module.app.dependency_overrides.clear()
 
 
-def login(user_id, email):
+def login(user_id, email, role=None):
+    if role == "admin":
+        email = "boss@x.com"
     api_module.app.dependency_overrides[auth.get_current_user] = lambda: auth.CurrentUser(
-        user_id, email
+        user_id, email, role_of(email, {"rol": role})
     )
+
+
+@pytest.fixture
+def staff(db):
+    """Un empleado y un supervisor, además de los administradores."""
+    for i, role in ((EMP, "empleado"), (SUP, "supervisor")):
+        db.auth.add(i, f"{role}@x.com", role)
+        db.tables["profiles"].append({"id": i, "username": role, "email": f"{role}@x.com"})
+    return db
 
 
 def post(path, **body):
@@ -170,16 +184,114 @@ def test_without_configuration_nobody_is_admin(db, monkeypatch, value):
         monkeypatch.setenv("ADMIN_EMAILS", value)
     for email in ("boss@x.com", "", None):
         login(BOSS, email)
-        assert client.get("/mi-cuenta").json() == {"admin": False}
+        assert client.get("/mi-cuenta").json() == {"rol": "usuario", "permisos": []}
         assert client.get("/admin/resumen").status_code == 403
 
 
 @pytest.mark.parametrize("target", [BOSS, BOSS2])
 @pytest.mark.parametrize("action", ["bloquear", "contrasena", "eliminar"])
-def test_admin_accounts_are_protected(db, target, action):
-    assert post(f"usuarios/{target}/{action}", username="boss").status_code == 409
-    assert client.get(f"/admin/usuarios/{target}/eliminacion").status_code == 409
+def test_admins_are_protected(db, target, action):
+    assert post(f"usuarios/{target}/{action}", username="boss").status_code == 403
+    assert client.get(f"/admin/usuarios/{target}/eliminacion").status_code == 403
+    assert post(f"usuarios/{target}/rol", rol="usuario").status_code == 403
     assert db.users[target].banned_until is None and not db.passwords
+
+
+# Qué contesta cada acción sobre la cuenta de Ana o su workspace, por permiso.
+ACTIONS = [
+    ("nombre", f"usuarios/{ANA}", {"username": "ana2", "email": "ana@x.com"}),
+    ("correo", f"usuarios/{ANA}", {"username": "a_b", "email": "ana2@x.com"}),
+    ("contrasena", f"usuarios/{ANA}/contrasena", {}),
+    ("bloquear", f"usuarios/{ANA}/bloquear", {}),
+    ("desbloquear", f"usuarios/{ANA}/desbloquear", {}),
+    ("roles", f"usuarios/{ANA}/rol", {"rol": "empleado"}),
+    ("crear", "usuarios", {"username": "nueva", "email": "nueva@x.com"}),
+    ("workspaces", f"workspaces/{TEAM}", {"nombre": "Otro"}),
+    ("workspaces", f"workspaces/{TEAM}/propietario", {"usuario_id": LEO}),
+    ("workspaces", f"workspaces/{TEAM}/miembros/{LEO}", {"rol": "editor"}),
+    ("workspaces", f"workspaces/{TEAM}/miembros/{LEO}/quitar", {}),
+    ("eliminar", f"workspaces/{TEAM}/eliminar", {}),
+    ("eliminar", f"usuarios/{LEO}/eliminar", {"username": "Leo"}),
+]
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("permission, path, body", ACTIONS)
+def test_each_role_does_only_what_it_may(staff, role, permission, path, body):
+    login(str(uuid4()), "alguien@x.com", role)
+    ok = permission in PERMISSIONS[role]
+    assert post(path, **body).status_code in ((200, 201) if ok else (403,))
+
+
+def test_support_has_fewer_permissions():
+    assert PERMISSIONS["supervisor"] == PERMISSIONS["admin"] == FULL
+    assert FULL - PERMISSIONS["empleado"] == {"crear", "bloquear", "desbloquear", "eliminar", "roles"}
+
+
+@pytest.mark.parametrize(
+    "role, target",
+    [("empleado", i) for i in (EMP, SUP, BOSS)]
+    + [("supervisor", i) for i in (SUP, BOSS)]
+    + [("admin", BOSS2)],
+)
+def test_nobody_reaches_their_level_or_above(staff, role, target):
+    login(str(uuid4()), "otro@x.com", role)
+    for action in ("bloquear", "desbloquear", "eliminar", "rol"):
+        assert post(f"usuarios/{target}/{action}", username="x", rol="usuario").status_code == 403
+    assert client.get(f"/admin/usuarios/{target}").json()["puede"] == []
+    assert post(f"usuarios/{target}", username="x_x", email="x@x.com").status_code == 403
+    assert post(f"usuarios/{target}/contrasena").status_code == 403
+    row(staff, "workspaces", TEAM)["created_by"] = target
+    staff.tables["workspace_members"][0]["user_id"] = target
+    detail = client.get(f"/admin/workspaces/{TEAM}").json()
+    assert (detail["puede_gestionar"], detail["puede_eliminar"]) == (False, False)
+    assert post(f"workspaces/{TEAM}", nombre="X").status_code == 403
+    assert post(f"workspaces/{TEAM}/eliminar").status_code == 403
+
+
+@pytest.mark.parametrize("me, email, role", [(SUP, "supervisor@x.com", "supervisor"), (BOSS, "boss@x.com", "admin")])
+def test_nobody_locks_themselves_out(staff, me, email, role):
+    login(me, email, role)
+    assert client.get(f"/admin/usuarios/{me}").json()["puede"] == ["nombre"]
+    assert post(f"usuarios/{me}/rol", rol="usuario").status_code == 403
+    assert post(f"usuarios/{me}/bloquear").status_code == 403
+    assert post(f"usuarios/{me}/eliminar", username="x").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "role, gives",
+    [("empleado", []), ("supervisor", ["usuario", "empleado"]), ("admin", ["usuario", "empleado", "supervisor"])],
+)
+def test_roles_each_one_may_give(staff, role, gives):
+    login(str(uuid4()), "otro@x.com", role)
+    for new in ROLES:
+        for target in (ANA, EMP):
+            staff.users[EMP].app_metadata["rol"] = "empleado"
+            staff.users[ANA].app_metadata["rol"] = None
+            status = post(f"usuarios/{target}/rol", rol=new).status_code
+            assert status == (200 if new in gives else 403)
+    assert client.get(f"/admin/usuarios/{ANA}").json()["roles_posibles"] == gives
+
+
+def test_admin_changes_every_role_below(staff):
+    login(BOSS, "boss@x.com")
+    for target in (EMP, SUP):
+        assert post(f"usuarios/{target}/rol", rol="usuario").status_code == 200
+
+
+def test_change_role(staff):
+    login(BOSS, "boss@x.com")
+    assert post(f"usuarios/{ANA}/rol", rol="jefe").status_code == 422
+    for role in ("empleado", "supervisor", "usuario"):
+        assert post(f"usuarios/{ANA}/rol", rol=role).json()["rol"] == role
+        assert client.get(f"/admin/usuarios/{ANA}").json()["rol"] == role
+    assert staff.users[ANA].app_metadata["providers"] == ["email"]
+
+
+def test_only_the_env_makes_an_admin(monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAILS", "")
+    for metadata in (None, {}, {"rol": None}, {"rol": "root"}, {"rol": "admin"}, {"rol": ["admin"]}):
+        assert role_of("x@x.com", metadata) == "usuario"
 
 
 def test_no_route_shows_meeting_titles(db):
@@ -267,7 +379,7 @@ def test_edit_undoes_the_email_if_the_profile_fails(db):
 
 def test_admin_can_be_renamed_but_keeps_the_email(db):
     assert post(f"usuarios/{BOSS}", username="jefa", email="boss@x.com").status_code == 200
-    assert post(f"usuarios/{BOSS}", username="jefa", email="otro@x.com").status_code == 409
+    assert post(f"usuarios/{BOSS}", username="jefa", email="otro@x.com").status_code == 403
     assert db.users[BOSS].email == "Boss@x.com"
 
 
@@ -360,12 +472,15 @@ def test_delete_workspace_keeps_the_meetings(db):
 @pytest.mark.parametrize("banned, allowed", [(None, True), (-1, True), (1, False)])
 def test_blocked_session_is_rejected(monkeypatch, banned, allowed):
     until = None if banned is None else as_text(NOW + timedelta(hours=banned))
-    user = SimpleNamespace(id=ANA, email="ana@x.com", banned_until=until)
+    user = SimpleNamespace(
+        id=ANA, email="ana@x.com", banned_until=until, app_metadata={"rol": "empleado"}
+    )
     fake_auth = SimpleNamespace(get_user=lambda _: SimpleNamespace(user=user))
     monkeypatch.setattr(auth, "supabase", SimpleNamespace(auth=fake_auth))
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="x")
     if allowed:
-        assert auth.get_current_user(credentials).id == ANA
+        current = auth.get_current_user(credentials)
+        assert (current.id, current.role) == (ANA, "empleado")
     else:
         with pytest.raises(HTTPException) as error:
             auth.get_current_user(credentials)

@@ -231,15 +231,56 @@ def test_close_room(db, monkeypatch, error, expected):
         async def __aexit__(self, *_):
             pass
 
+        async def list_participants(self, _):
+            kind = livekit_api.ParticipantInfo.Kind
+            people = [("owner", kind.STANDARD), ("invitado-1", kind.STANDARD), ("EG_1", kind.EGRESS)]
+            return SimpleNamespace(
+                participants=[SimpleNamespace(identity=i, kind=k) for i, k in people]
+            )
+
         async def delete_room(self, request):
             deleted.append(request.room)
             if error:
                 raise livekit_api.TwirpError(error, "x", status=500)
 
     monkeypatch.setattr(invitados.api, "LiveKitAPI", FakeLiveKit)
+    call = db["calls"][0]
+    call["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
     login("owner")
     assert client.post("/reuniones/1/cerrar-sala").status_code == expected
     assert deleted == ["sala-1"]
+    if expected == 200:
+        assert (call["participants"], call["externals"]) == (2, 1)
+        assert 600 <= call["duration_seconds"] < 610
+    else:
+        assert "participants" not in call
+
+
+@pytest.mark.parametrize("listing", ["vacía", "falla"])
+def test_close_room_without_people_keeps_the_summary(db, monkeypatch, listing):
+    async def empty(*_):
+        if listing == "falla":
+            raise RuntimeError("LiveKit no responde")
+        return SimpleNamespace(participants=[])
+
+    async def delete(*_):
+        pass
+
+    class FakeLiveKit:
+        def __init__(self, *_):
+            self.room = SimpleNamespace(list_participants=empty, delete_room=delete)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+    monkeypatch.setattr(invitados.api, "LiveKitAPI", FakeLiveKit)
+    db["calls"][0].update(participants=3, duration_seconds=60)
+    login("owner")
+    assert client.post("/reuniones/1/cerrar-sala").status_code == 200
+    assert (db["calls"][0]["participants"], db["calls"][0]["duration_seconds"]) == (3, 60)
 
 
 @pytest.mark.parametrize("user, is_host", [("owner", True), ("editor", False)])

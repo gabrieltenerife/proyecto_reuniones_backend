@@ -288,18 +288,28 @@ Authorization: Bearer <access_token_de_supabase>
 
 ### Panel de administración
 
-`ADMIN_EMAILS` (en `.env`, separados por comas) decide quién es administrador; vacío, nadie. Reinicia el backend al cambiarlo.
+`ADMIN_EMAILS` (en `.env`, separados por comas) son los administradores: no se nombran desde el panel. Reinicia el backend al cambiarlo. El resto de roles se dan en el panel y se guardan en `app_metadata.rol` de Supabase Auth, que nadie puede cambiarse a sí mismo. Los permisos están en `app/roles.py`:
 
-- `GET /mi-cuenta`: indica si quien pregunta es administrador.
+- **usuario**: no entra en el panel.
+- **empleado**: da soporte a los usuarios. Ve las cuentas, cambia nombre y correo, da contraseñas temporales y gestiona sus workspaces. 
+- **supervisor**: además crea, bloquea y elimina cuentas, elimina workspaces y da o quita el rol de empleado.
+- **admin**: todo, también nombrar supervisores.
+
+Cada rol solo actúa sobre las cuentas (y sus workspaces) de los niveles inferiores; un admin tampoco toca a otro.
+
+Nadie puede bloquear, eliminar ni cambiar el rol de su propia cuenta.
+
+- `GET /mi-cuenta`: el rol y los permisos de quien pregunta.
 - `GET /admin/resumen`: totales, altas por día de los últimos 182 días y lista de usuarios.
 - `POST /admin/usuarios`: crea una cuenta y devuelve su contraseña temporal, que no se puede volver a consultar.
 - `GET` y `POST /admin/usuarios/{id}`: ver la cuenta; cambiar su nombre y su correo.
+- `POST /admin/usuarios/{id}/rol` con `{"rol": "..."}`.
 - `POST /admin/usuarios/{id}/contrasena`: contraseña temporal nueva. Cierra sus sesiones.
 - `POST /admin/usuarios/{id}/bloquear` y `/desbloquear`.
 - `GET /admin/usuarios/{id}/eliminacion` y `POST /admin/usuarios/{id}/eliminar`: con las mismas reglas que eliminar la propia cuenta.
 - `GET /admin/workspaces`, `GET` y `POST /admin/workspaces/{id}` (cambiar el nombre), `/propietario`, `/eliminar`, `/miembros/{usuario}` (cambiar el rol) y `/miembros/{usuario}/quitar`.
 
-El panel no da acceso a los títulos ni al contenido de las reuniones. Las cuentas de los administradores no se pueden bloquear ni eliminar, ni se les puede cambiar el correo o la contraseña. Tampoco se puede dar a otra cuenta un correo de `ADMIN_EMAILS`.
+El panel no da acceso a los títulos ni al contenido de las reuniones. Tampoco se puede dar a otra cuenta un correo de `ADMIN_EMAILS`.
 
 Una cuenta bloqueada pierde el acceso a este backend al momento, pero su sesión puede seguir leyendo Supabase hasta que caduque el token (una hora por defecto).
 

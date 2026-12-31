@@ -288,30 +288,62 @@ def rechazar(
     return _answer(meeting_id, solicitud_id, "rechazado")
 
 
-async def _delete_room(room_name: str) -> None:
+async def _people(client: api.LiveKitAPI, room_name: str) -> list[Any]:
+    """Quién sigue dentro, sin contar el grabador. Si falla, se cierra igual sin contarlos."""
+    try:
+        found = await client.room.list_participants(api.ListParticipantsRequest(room=room_name))
+    except Exception:
+        logger.warning("No se pudo contar a la gente de %s", room_name, exc_info=True)
+        return []
+    return [p for p in found.participants if p.kind == api.ParticipantInfo.Kind.STANDARD]
+
+
+async def _delete_room(room_name: str) -> list[Any]:
+    """Cierra la sala y devuelve a quienes estaban dentro."""
     url, key, secret = _livekit_config()
     async with api.LiveKitAPI(url, key, secret) as client:
+        people = await _people(client, room_name)
         try:
             await client.room.delete_room(api.DeleteRoomRequest(room=room_name))
         except api.TwirpError as error:
             # Nadie llegó a entrar, o la sala ya se había cerrado.
             if error.code != api.TwirpErrorCode.NOT_FOUND:
                 raise
+    return people
+
+
+def _save_summary(meeting_id: int, started_at: str | None, people: list[Any]) -> None:
+    """Si falla no importa: la llamada ya está cerrada."""
+    # Al reintentar, la sala ya está vacía: no hay que pisar lo guardado.
+    if not people:
+        return
+    summary = {
+        "participants": len(people),
+        "externals": sum(p.identity.startswith("invitado-") for p in people),
+    }
+    if started_at:
+        elapsed = datetime.now(timezone.utc) - _parse(started_at)
+        summary["duration_seconds"] = max(0, int(elapsed.total_seconds()))
+    try:
+        supabase.table("calls").update(summary).eq("doc_id", meeting_id).execute()
+    except Exception:
+        logger.exception("No se pudo guardar el resumen de la llamada %s", meeting_id)
 
 
 @router.post("/reuniones/{meeting_id}/cerrar-sala")
 def cerrar_sala(meeting_id: int = Depends(_require_host)) -> dict[str, bool]:
     """Desconecta a todos, también a los invitados. Se llama al terminar la llamada."""
     call = _first(
-        supabase.table("calls").select("room_name").eq("doc_id", meeting_id)
+        supabase.table("calls").select("room_name,started_at").eq("doc_id", meeting_id)
     )
     if not call:
         raise HTTPException(404, "La reunión no tiene una llamada")
     try:
-        asyncio.run(_delete_room(call["room_name"]))
+        people = asyncio.run(_delete_room(call["room_name"]))
     except HTTPException:
         raise
     except Exception as error:
         logger.exception("No se pudo cerrar la sala de la reunión %s", meeting_id)
         raise HTTPException(502, "No se pudo cerrar la sala") from error
+    _save_summary(meeting_id, call["started_at"], people)
     return {"ok": True}

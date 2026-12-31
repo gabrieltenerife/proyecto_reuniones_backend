@@ -9,6 +9,7 @@ from supabase_auth.errors import AuthError
 from supabase_auth.types import User
 
 from app.database import supabase
+from app.roles import Rol, role_of
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -18,6 +19,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 class CurrentUser:
     id: str
     email: str | None
+    role: Rol = "usuario"
 
 
 def is_banned(user: User) -> bool:
@@ -53,4 +55,7 @@ def get_current_user(
     if is_banned(response.user):
         raise HTTPException(status_code=403, detail="Esta cuenta está bloqueada")
 
-    return CurrentUser(id=str(response.user.id), email=response.user.email)
+    user = response.user
+    return CurrentUser(
+        id=str(user.id), email=user.email, role=role_of(user.email, user.app_metadata)
+    )
