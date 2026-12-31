@@ -1,5 +1,6 @@
 """Autorización y generación de tokens para llamadas de LiveKit."""
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -112,13 +113,16 @@ def create_livekit_token(meeting_id: int, user: CurrentUser) -> dict[str, str]:
             "Faltan LIVEKIT_URL, LIVEKIT_API_KEY o LIVEKIT_API_SECRET"
         )
 
-    call = get_authorized_call(meeting_id, user)
+    meeting = _get_meeting(meeting_id)
+    _check_meeting_access(meeting, user)
+    call = _get_call(meeting_id)
     display_name = _get_display_name(user)
 
     token = (
         api.AccessToken(api_key, api_secret)
         .with_identity(user.id)
         .with_name(display_name)
+        .with_metadata(json.dumps({"anfitrion": meeting["owner_id"] == user.id}))
         .with_ttl(TOKEN_TTL)
         .with_grants(
             api.VideoGrants(

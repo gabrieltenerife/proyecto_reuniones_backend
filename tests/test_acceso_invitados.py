@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -9,6 +10,7 @@ from livekit import api as livekit_api
 import app.acceso as acceso
 import app.api as api_module
 import app.invitados as invitados
+import app.livekit_tokens as livekit_tokens
 from app.auth import CurrentUser, get_current_user
 
 WORKSPACE = "11111111-1111-1111-1111-111111111111"
@@ -79,6 +81,7 @@ def db(monkeypatch):
     fake = SimpleNamespace(table=lambda name: Query(tables[name]))
     monkeypatch.setattr(acceso, "supabase", fake)
     monkeypatch.setattr(invitados, "supabase", fake)
+    monkeypatch.setattr(livekit_tokens, "supabase", fake)
     monkeypatch.setattr(api_module, "reservar_procesamiento", lambda _: None)
     monkeypatch.setattr(api_module, "ejecutar_procesamiento", lambda _: None)
     monkeypatch.setattr(api_module, "obtener_estado", lambda i: {"id": i})
@@ -237,3 +240,15 @@ def test_close_room(db, monkeypatch, error, expected):
     login("owner")
     assert client.post("/reuniones/1/cerrar-sala").status_code == expected
     assert deleted == ["sala-1"]
+
+
+@pytest.mark.parametrize("user, is_host", [("owner", True), ("editor", False)])
+def test_call_token_marks_only_the_host(db, user, is_host):
+    login(user)
+    response = client.post("/reuniones/1/livekit-token")
+    assert response.status_code == 200
+    claims = livekit_api.TokenVerifier(
+        "test-key", "test-secret-with-at-least-32-characters"
+    ).verify(response.json()["token"])
+    assert claims.identity == user
+    assert json.loads(claims.metadata) == {"anfitrion": is_host}
