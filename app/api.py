@@ -14,6 +14,7 @@ from app.acceso import (
     require_meeting_access,
     require_workspace_access,
 )
+from app.admin import account_router, router as admin_router
 from app.auth import CurrentUser, get_current_user
 from app.consultas import (
     OpenAIConfigurationError,
@@ -183,4 +184,6 @@ def temas_recurrentes(
 
 
 app.include_router(guests_router)
+app.include_router(account_router)
 app.include_router(own_account_router)
+app.include_router(admin_router)

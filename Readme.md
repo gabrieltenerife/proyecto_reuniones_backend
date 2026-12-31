@@ -286,6 +286,23 @@ GET /workspaces/{workspace_id}/temas-recurrentes
 Authorization: Bearer <access_token_de_supabase>
 ```
 
+### Panel de administración
+
+`ADMIN_EMAILS` (en `.env`, separados por comas) decide quién es administrador; vacío, nadie. Reinicia el backend al cambiarlo.
+
+- `GET /mi-cuenta`: indica si quien pregunta es administrador.
+- `GET /admin/resumen`: totales, altas por día de los últimos 182 días y lista de usuarios.
+- `POST /admin/usuarios`: crea una cuenta y devuelve su contraseña temporal, que no se puede volver a consultar.
+- `GET` y `POST /admin/usuarios/{id}`: ver la cuenta; cambiar su nombre y su correo.
+- `POST /admin/usuarios/{id}/contrasena`: contraseña temporal nueva. Cierra sus sesiones.
+- `POST /admin/usuarios/{id}/bloquear` y `/desbloquear`.
+- `GET /admin/usuarios/{id}/eliminacion` y `POST /admin/usuarios/{id}/eliminar`: con las mismas reglas que eliminar la propia cuenta.
+- `GET /admin/workspaces`, `GET` y `POST /admin/workspaces/{id}` (cambiar el nombre), `/propietario`, `/eliminar`, `/miembros/{usuario}` (cambiar el rol) y `/miembros/{usuario}/quitar`.
+
+El panel no da acceso a los títulos ni al contenido de las reuniones. Las cuentas de los administradores no se pueden bloquear ni eliminar, ni se les puede cambiar el correo o la contraseña. Tampoco se puede dar a otra cuenta un correo de `ADMIN_EMAILS`.
+
+Una cuenta bloqueada pierde el acceso a este backend al momento, pero su sesión puede seguir leyendo Supabase hasta que caduque el token (una hora por defecto).
+
 ### Eliminar la cuenta y traspasar un workspace
 
 - `POST /workspaces/{id}/transferir` con `{"usuario_id": "..."}`: solo el propietario, a otro miembro. Quien lo cede queda como editor.
